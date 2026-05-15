@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.env
+
+# Assignment specific ignore files
+assignment.pdf
+assignment_utf8.txt
+assignment.txt
+extract_links.py
+sample_conversations.zip
+sample_conversations/
