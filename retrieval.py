@@ -1,15 +1,29 @@
 import json
 import faiss
 import numpy as np
-from sentence_transformers import SentenceTransformer
+import os
+from google import genai
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# We initialize the client lazily to allow the app to start (e.g. for /health) even if API key is not yet set.
+_client = None
+
+def get_client():
+    global _client
+    if _client is None:
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key or api_key == "your_api_key_here":
+            raise ValueError("GEMINI_API_KEY is missing. Please set it in .env or environment variables.")
+        _client = genai.Client(api_key=api_key)
+    return _client
 
 class CatalogRetriever:
-    def __init__(self, catalog_path="shl_product_catalog.json", model_name="all-MiniLM-L6-v2"):
+    def __init__(self, catalog_path="shl_product_catalog.json"):
         self.catalog_path = catalog_path
-        self.model = SentenceTransformer(model_name)
         self.catalog = self._load_catalog()
         self.index = None
-        self._build_index()
 
     def _load_catalog(self):
         with open(self.catalog_path, "r", encoding="utf-8") as f:
@@ -24,22 +38,47 @@ class CatalogRetriever:
         ]
         return "\n".join(parts)
 
-    def _build_index(self):
-        print("Building FAISS index for catalog...")
+    def build_index_if_needed(self):
+        if self.index is not None:
+            return
+            
+        print("Building FAISS index using Gemini Embeddings...")
         texts = [self._prepare_text(item) for item in self.catalog]
-        embeddings = self.model.encode(texts, convert_to_numpy=True)
         
-        faiss.normalize_L2(embeddings)
-        d = embeddings.shape[1]
+        client = get_client()
+        embeddings = []
+        batch_size = 100
+        
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i+batch_size]
+            response = client.models.embed_content(
+                model='gemini-embedding-2',
+                contents=batch,
+            )
+            for emb in response.embeddings:
+                embeddings.append(emb.values)
+                
+        embeddings_np = np.array(embeddings, dtype=np.float32)
+        faiss.normalize_L2(embeddings_np)
+        
+        d = embeddings_np.shape[1]
         self.index = faiss.IndexFlatIP(d)
-        self.index.add(embeddings)
+        self.index.add(embeddings_np)
         print("FAISS index built successfully.")
 
     def search(self, query: str, top_k: int = 15):
         if not query.strip():
             return []
+            
+        self.build_index_if_needed()
         
-        query_embedding = self.model.encode([query], convert_to_numpy=True)
+        client = get_client()
+        response = client.models.embed_content(
+            model='gemini-embedding-2',
+            contents=query,
+        )
+        
+        query_embedding = np.array([response.embeddings[0].values], dtype=np.float32)
         faiss.normalize_L2(query_embedding)
         
         distances, indices = self.index.search(query_embedding, top_k)
@@ -52,5 +91,4 @@ class CatalogRetriever:
                 results.append(item)
         return results
 
-# Singleton instance to be imported by other modules
 retriever = CatalogRetriever()
